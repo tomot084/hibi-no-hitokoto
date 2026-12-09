@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f7f6ef">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-xWdVZW8aq3pq6tBxuUVF87itepBaleGmPJuX/FeGG+s='; style-src 'sha256-HZXXvndVjwmiXrgDXBuLr90dyKKHTr3Nw3+oO144vIk='; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-85NPlDll2MQJKOy2tyE5ln321MOCltTszDmKZbPiGYM='; style-src 'sha256-HZXXvndVjwmiXrgDXBuLr90dyKKHTr3Nw3+oO144vIk='; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>日々の足あと</title>
   <style>
 :root {
@@ -1964,11 +1964,11 @@ async function syncRemote(state, resolution) {
 const $ = (id) => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MOODS = [
-  { label: "良くない", face: "#eadbd8", bar: "#ab746c", mouth: "M10.5 24.5Q16 16 21.5 24.5", brows: "M9 10.5l4.5-2.5m5 0 4.5 2.5" },
-  { label: "少し良くない", face: "#f0e1d6", bar: "#c48e6a", mouth: "M11 21.5Q16.5 19.5 21 23" },
-  { label: "ふつう", face: "#eee9d8", bar: "#c6b48b", mouth: "M12 22h8" },
-  { label: "少し良い", face: "#e3ebd6", bar: "#9dad77", mouth: "M11 20q5 5 10 0" },
-  { label: "良い", face: "#f4e2ad", bar: "#60865b", mouth: "M10 19h12q-6 11-12 0Z" }
+  { label: "良くない", face: "#ddb8c1", bar: "#ae657b", mouth: "M10.5 24.5Q16 16 21.5 24.5", brows: "M9 10.5l4.5-2.5m5 0 4.5 2.5" },
+  { label: "少し良くない", face: "#f1dbe1", bar: "#cf91a2", mouth: "M11 21.5Q16.5 19.5 21 23" },
+  { label: "ふつう", face: "#e6e8ea", bar: "#a0a6ad", mouth: "M12 22h8" },
+  { label: "少し良い", face: "#e0edda", bar: "#9dbb8a", mouth: "M11 20q5 5 10 0" },
+  { label: "良い", face: "#aed2a3", bar: "#5c8e55", mouth: "M10 19h12q-6 11-12 0Z" }
 ];
 
 const SHORT_DATE = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric", weekday: "short", timeZone: "UTC" });
