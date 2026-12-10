@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f7f6ef">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-85NPlDll2MQJKOy2tyE5ln321MOCltTszDmKZbPiGYM='; style-src 'sha256-HZXXvndVjwmiXrgDXBuLr90dyKKHTr3Nw3+oO144vIk='; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DWzrTAh5DKyndPbMqAesByhsJKBwk/hJGM/gCR3TJ60='; style-src 'sha256-v0HkI0GACHB1b4vMrv3zHQo9FQ291Tu98WiHlGZmzJA='; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>日々の足あと</title>
   <style>
 :root {
@@ -644,7 +644,8 @@ textarea { background: repeating-linear-gradient(#fffefb 0px, #fffefb 31px, #e8e
 .day-tools > summary, .sync-details > summary { min-height: 44px; }
 .quick-time > summary { display: list-item; padding-block: 10px; }
 .time-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(48px, 1fr)); gap: 6px; overflow: visible; }
-.time-presets .button { min-width: 0; min-height: 44px; padding-inline: 4px; }
+.time-presets .button { min-width: 0; min-height: 44px; padding-inline: 4px; overflow-wrap: anywhere; }
+#activity-preset-settings { margin-bottom: 8px; }
 @media (max-width: 550px) {
   .time-presets { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #custom-activity { grid-column: 1 / -1; }
@@ -992,6 +993,7 @@ body[data-mode="reader"] .journal-status { flex-wrap: wrap; justify-content: fle
                     <button type="button" class="button secondary" data-action="欠勤" aria-pressed="false">欠勤</button>
                     <button type="button" class="button secondary" id="custom-activity" aria-pressed="false">その他</button>
                   </div>
+                  <button class="text-button" id="activity-preset-settings" type="button">行動ボタンを設定</button>
                   <label class="field" id="quick-action-field" hidden><span>何をした？</span><input type="text" id="quick-action" maxlength="160" placeholder="散歩、買い物、家で休んだなど"></label>
                   <label class="field" id="quick-work-location" hidden><span>仕事の場所</span>
                     <select id="quick-work-place"><option>在宅</option><option>平塚</option></select>
@@ -1293,6 +1295,33 @@ body[data-mode="reader"] .journal-status { flex-wrap: wrap; justify-content: fle
     <footer class="site-footer" id="site-footer" hidden></footer>
   </main>
 
+  <dialog id="activity-preset-dialog" class="panel dialog" aria-labelledby="activity-preset-title">
+    <h2 id="activity-preset-title">行動ボタンの設定</h2>
+    <form id="activity-preset-form">
+      <fieldset id="activity-preset-fields">
+        <label class="field">追加・編集
+          <select id="activity-preset-choice"><option value="">新しいボタン</option></select>
+        </label>
+        <label class="field">ボタン名
+          <input id="activity-preset-name" type="text" maxlength="16" placeholder="例：読書" required>
+        </label>
+        <label class="field">時刻の入力欄
+          <select id="activity-preset-mode">
+            <option value="range">開始・終了</option>
+            <option value="point">時刻1つ</option>
+            <option value="none">時刻なし</option>
+          </select>
+        </label>
+        <p class="message" id="activity-preset-message" role="status"></p>
+        <div class="dialog-actions">
+          <button type="submit" class="button primary" id="activity-preset-save">追加</button>
+          <button type="button" class="text-button danger" id="activity-preset-delete" hidden>ボタンを削除</button>
+          <button type="button" class="text-button" id="activity-preset-close">閉じる</button>
+        </div>
+      </fieldset>
+    </form>
+  </dialog>
+
   <dialog id="leave-dialog" class="panel dialog" aria-labelledby="leave-title" aria-describedby="leave-note">
     <h2 id="leave-title">入力した記録をどうしますか？</h2>
     <p class="muted" id="leave-note"></p>
@@ -1510,6 +1539,8 @@ function limitedText(value, limit) {
 function validActivity(activity) {
   return activity && validTime(activity.start) && validTime(activity.end)
     && (activity.nextDay === undefined || (activity.nextDay === true && activity.action === "外出" && activity.start && activity.end))
+    && (activity.timeMode === undefined || (activity.timeMode === "point" && !activity.end)
+      || (activity.timeMode === "none" && !activity.start && !activity.end))
     && limitedText(activity.place, 60) && limitedText(activity.action, 160)
     && Boolean(activity.start || activity.end || activity.place || activity.action)
     && !workBreakIssue(activity);
@@ -2224,7 +2255,7 @@ function overnightActivities(days, date) {
 function timeRange(activity, fromPrevious = false) {
   const { start, end, action } = activity;
   if (!start && !end) return "";
-  if (action === "服薬" && (!start || !end)) return start || end;
+  if ((action === "服薬" || activity.timeMode === "point") && (!start || !end)) return start || end;
   if (!start) return "〜 " + end;
   if (!end) return start + (action === "外出" ? " 出発" : " 〜");
   if (fromPrevious) return "前日 " + start + " → " + end;
@@ -2713,12 +2744,103 @@ function bindViews() {
 }
 
 let refreshTimePresets = () => {};
+let selectedActivityPreset;
+
+function activityPresetChange(presets, selected, name, mode, reserved, removing) {
+  if (removing) return presets.filter((preset) => preset.name !== selected);
+  if (!name || name.length > 16) throw new Error("ボタン名は1〜16文字で入力してください。");
+  const nameKey = name.normalize("NFKC");
+  if (reserved.has(nameKey) || presets.some((preset) => preset.name !== selected && preset.name.normalize("NFKC") === nameKey)) {
+    throw new Error("同じ名前のボタンがあります。");
+  }
+  if (!["range", "point", "none"].includes(mode)) throw new Error("時刻の入力欄を選んでください。");
+  const replacement = { name, mode };
+  return selected ? presets.map((preset) => preset.name === selected ? replacement : preset) : [...presets, replacement];
+}
+
+function bindActivityPresetSettings(builtIn, renderButtons) {
+  const dialog = $("activity-preset-dialog");
+  const fields = $("activity-preset-fields");
+  const choice = $("activity-preset-choice");
+  const name = $("activity-preset-name");
+  const mode = $("activity-preset-mode");
+  const message = "activity-preset-message";
+  const reserved = new Set([...builtIn.map((preset) => preset.dataset.action.normalize("NFKC")), "その他"]);
+  const presets = () => ownerState?.activityPresets ?? [];
+
+  function showSelection() {
+    const selected = presets().find((preset) => preset.name === choice.value);
+    name.value = selected?.name ?? "";
+    mode.value = selected?.mode ?? "range";
+    $("activity-preset-save").textContent = selected ? "変更を保存" : "追加";
+    $("activity-preset-delete").hidden = !selected;
+    status(message);
+  }
+
+  function populateChoice(selected = "") {
+    const options = ["", ...presets().map((preset) => preset.name)].map((value) => {
+      const option = node("option", "", value || "新しいボタン");
+      option.value = value;
+      return option;
+    });
+    choice.replaceChildren(...options);
+    choice.value = selected;
+    showSelection();
+  }
+
+  async function save(removing = false) {
+    if (fields.disabled || !ownerKey) return;
+    if (working || activitySavePending) {
+      status(message, "処理が終わってから、もう一度お試しください。", true);
+      return;
+    }
+    const nextName = name.value.trim();
+    let nextPresets;
+    try {
+      nextPresets = activityPresetChange(presets(), choice.value, nextName, mode.value, reserved, removing);
+    } catch (error) {
+      status(message, error.message, true);
+      return;
+    }
+    fields.disabled = true;
+    try {
+      const saved = await runOwnerOperation("save", async () => {
+        await commitOwnerState({ ...ownerState, activityPresets: nextPresets });
+      });
+      if (!saved) return;
+      renderButtons();
+      dialog.close();
+      $("activity-preset-settings").focus();
+    } catch (error) {
+      status(message, ownerError(error), true);
+    } finally {
+      fields.disabled = false;
+    }
+  }
+
+  $("activity-preset-settings").addEventListener("click", () => {
+    populateChoice();
+    dialog.showModal();
+  });
+  choice.addEventListener("change", showSelection);
+  $("activity-preset-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void save();
+  });
+  $("activity-preset-delete").addEventListener("click", () => void save(true));
+  $("activity-preset-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", (event) => {
+    if (fields.disabled) event.preventDefault();
+  });
+}
 
 function activityComposerDraft() {
   const action = $("quick-action").value.trim();
   const place = action === "仕事" ? $("quick-work-place").value : action === "欠勤" ? "" : $("quick-place").value.trim();
-  return activityWithBreak({ start: $("quick-start").value, end: action === "服薬" ? "" : $("quick-end").value,
-    place, action }, $("quick-break-minutes").value);
+  const timeMode = selectedActivityPreset?.dataset.timeMode;
+  const start = timeMode === "none" ? "" : $("quick-start").value;
+  const end = action === "服薬" || timeMode ? "" : $("quick-end").value;
+  return activityWithBreak({ start, end, place, action, ...(timeMode ? { timeMode } : {}) }, $("quick-break-minutes").value);
 }
 
 function activityDraftDirty() {
@@ -2832,7 +2954,7 @@ function refreshComposerSummary() {
 }
 
 function bindTimePicker() {
-  let selected = null;
+  selectedActivityPreset = null;
   let cancelledDraft;
   let estimatedEnd = false;
   let endEdited = false;
@@ -2840,8 +2962,14 @@ function bindTimePicker() {
   const placeInput = $("quick-place");
   const workPlace = $("quick-work-place");
   const custom = $("custom-activity");
-  const presets = [...$("time-presets").querySelectorAll("button")].filter((preset) => preset.dataset.action);
-  const focusTime = () => (selected && selected !== custom ? startInput : detailsLabel).focus({ preventScroll: true });
+  const presetList = $("time-presets");
+  const presets = [...presetList.querySelectorAll("button")].filter((preset) => preset.dataset.action);
+  const customButtons = new Map();
+  const focusTime = () => {
+    const target = !selectedActivityPreset || selectedActivityPreset === custom ? detailsLabel
+      : selectedActivityPreset.dataset.timeMode === "none" ? $("add-selected-time") : startInput;
+    target.focus({ preventScroll: true });
+  };
   const startInput = $("quick-start");
   const endInput = $("quick-end");
   const breakInput = $("quick-break-minutes");
@@ -2856,6 +2984,7 @@ function bindTimePicker() {
     && preset.dataset.start && preset.dataset.end)?.dataset;
 
   function suggestEnd() {
+    if (selectedActivityPreset?.dataset.timeMode) return;
     if (endEdited || (endInput.value && !estimatedEnd)) return;
     endInput.value = estimatedActivityEnd(actionInput.value.trim(), startInput.value, visibleDays(), editDate);
     estimatedEnd = Boolean(endInput.value);
@@ -2891,12 +3020,13 @@ function bindTimePicker() {
     $("quick-now").hidden = !outing || editDate !== isoToday();
     $("quick-time-hint").textContent = overnightTimeHint(draft, date);
     const medication = action === "服薬";
-    $("quick-time-row").toggleAttribute("data-single-time", medication);
-    $("quick-start-label").textContent = medication ? "服薬時刻" : sleep ? "寝た時刻" : outing ? "出発" : "開始";
+    $("quick-time-row").hidden = draft.timeMode === "none";
+    $("quick-time-row").toggleAttribute("data-single-time", medication || draft.timeMode === "point");
+    $("quick-start-label").textContent = medication ? "服薬時刻" : draft.timeMode === "point" ? "時刻" : sleep ? "寝た時刻" : outing ? "出発" : "開始";
     $("quick-end-label").textContent = sleep ? "起きた時刻" : outing ? (overnight ? "帰宅（翌日）" : "帰宅（あとで入力可）")
       : overnight ? "終了（翌日）" : "終了";
-    if (estimatedEnd) $("quick-end-label").textContent += "・目安";
-    $("clear-suggested-end").hidden = !estimatedEnd;
+    if (estimatedEnd && !draft.timeMode) $("quick-end-label").textContent += "・目安";
+    $("clear-suggested-end").hidden = !estimatedEnd || Boolean(draft.timeMode);
     $("clear-suggested-end").textContent = outing ? "帰宅時刻を空欄にする" : "終了の目安を外す";
     for (const [id, day] of [["quick-start-date", sleepStartDate], ["quick-end-date", endDate]]) {
       $(id).hidden = !showSleepDates;
@@ -2911,17 +3041,18 @@ function bindTimePicker() {
     const previous = priorTime();
     reuseTime.hidden = !previous || (startInput.value === previous.start && endInput.value === previous.end);
     reuseTime.textContent = previous ? "前回の " + timeRange(previous) + " を使う" : "";
-    const standard = selected && selected !== custom;
+    const activePreset = selectedActivityPreset && selectedActivityPreset !== custom;
+    const standard = activePreset && selectedActivityPreset.isConnected;
     details.toggleAttribute("data-preset", Boolean(standard));
-    $("quick-action-field").hidden = Boolean(standard) || !selected;
-    details.hidden = !selected;
-    $("add-selected-time").hidden = !selected;
-    custom.setAttribute("aria-pressed", String(selected === custom));
-    $("add-selected-time").textContent = absent || sleep || medication || action === "仮眠" ? action + "を保存"
+    $("quick-action-field").hidden = Boolean(standard) || !selectedActivityPreset;
+    details.hidden = !selectedActivityPreset;
+    $("add-selected-time").hidden = !selectedActivityPreset;
+    custom.setAttribute("aria-pressed", String(selectedActivityPreset === custom));
+    $("add-selected-time").textContent = absent || sleep || medication || action === "仮眠" || selectedActivityPreset?.dataset.customPreset ? action + "を保存"
       : outing ? (draft.start && !draft.end ? "出発を保存" : "外出を保存") : "この行動を保存";
     renderWorkBreakInput(breakControl, draft);
     $("add-selected-time").disabled = !canSaveComposer(draft);
-    for (const preset of presets) preset.setAttribute("aria-pressed", String(preset === selected));
+    for (const preset of [...presets, ...customButtons.values()]) preset.setAttribute("aria-pressed", String(preset === selectedActivityPreset));
     refreshComposerSummary();
   }
 
@@ -2931,7 +3062,7 @@ function bindTimePicker() {
   });
 
   function resetComposer() {
-    selected = null;
+    selectedActivityPreset = null;
     estimatedEnd = endEdited = false;
     for (const input of inputs) input.value = "";
     workPlace.value = "在宅";
@@ -2943,6 +3074,7 @@ function bindTimePicker() {
 
   refreshTimePresets = () => {
     setCancelledDraft(undefined);
+    renderCustomButtons();
     resetComposer();
     const previous = datesNewest(ownerState?.days ?? {}).filter((date) => date <= editDate)
       .flatMap((date) => [...ownerState.days[date].activities].reverse());
@@ -2954,22 +3086,49 @@ function bindTimePicker() {
     }
   };
 
-  for (const preset of presets) {
-    preset.addEventListener("click", () => {
-      selected = selected === preset ? null : preset;
-      actionInput.value = selected?.dataset.action ?? "";
-      if (selected) details.open = true;
-      if (actionInput.value !== "睡眠") night.checked = false;
-      suggestEnd();
-      status("activity-save-message");
-      paint();
-    });
+  function selectPreset(preset) {
+    selectedActivityPreset = selectedActivityPreset === preset ? null : preset;
+    actionInput.value = selectedActivityPreset?.dataset.action ?? "";
+    if (selectedActivityPreset) details.open = true;
+    if (actionInput.value !== "睡眠") night.checked = false;
+    suggestEnd();
+    status("activity-save-message");
+    paint();
   }
 
+  function renderCustomButtons() {
+    const saved = ownerState?.activityPresets ?? [];
+    for (const [key, item] of customButtons) {
+      if (saved.some(({ name, mode }) => key === JSON.stringify([name, mode]))) continue;
+      item.remove();
+      customButtons.delete(key);
+    }
+    let next = custom;
+    for (const { name, mode } of [...saved].reverse()) {
+      const key = JSON.stringify([name, mode]);
+      let item = customButtons.get(key);
+      if (!item) {
+        item = button(name, "button secondary", () => selectPreset(item));
+        item.dataset.action = name;
+        item.dataset.customPreset = "true";
+        if (mode !== "range") item.dataset.timeMode = mode;
+        item.setAttribute("aria-pressed", "false");
+        customButtons.set(key, item);
+      }
+      if (item.nextElementSibling !== next) presetList.insertBefore(item, next);
+      next = item;
+    }
+  }
+  for (const preset of presets) preset.addEventListener("click", () => selectPreset(preset));
+  bindActivityPresetSettings(presets, () => {
+    renderCustomButtons();
+    paint();
+  });
+
   custom.addEventListener("click", () => {
-    if (selected !== custom) {
-      if (selected) actionInput.value = "";
-      selected = custom;
+    if (selectedActivityPreset !== custom) {
+      if (selectedActivityPreset) actionInput.value = "";
+      selectedActivityPreset = custom;
     }
     night.checked = actionInput.value.trim() === "睡眠" && night.checked;
     suggestEnd();
@@ -2986,7 +3145,7 @@ function bindTimePicker() {
       refreshComposerSummary();
       return;
     }
-    selected = presets.find((preset) => preset.dataset.action === "睡眠");
+    selectedActivityPreset = presets.find((preset) => preset.dataset.action === "睡眠");
     actionInput.value = "睡眠";
     night.checked = true;
     composer.open = details.open = true;
@@ -2995,7 +3154,7 @@ function bindTimePicker() {
   });
 
   actionInput.addEventListener("input", () => {
-    selected = custom;
+    selectedActivityPreset = custom;
     if (["仕事", "睡眠", "外出", "服薬", "欠勤"].includes(actionInput.value.trim())) details.open = true;
     if (actionInput.value.trim() !== "睡眠") night.checked = false;
     suggestEnd();
@@ -3053,7 +3212,7 @@ function bindTimePicker() {
   });
   $("cancel-activity").addEventListener("click", () => {
     const draft = activityDraftDirty() ? {
-      values: inputs.map((input) => input.value), selected, detailsOpen: details.open,
+      values: inputs.map((input) => input.value), selectedActivityPreset, detailsOpen: details.open,
       previousNight: $("quick-previous-night").checked, workPlace: workPlace.value, estimatedEnd, endEdited
     } : cancelledDraft;
     resetComposer();
@@ -3074,7 +3233,7 @@ function bindTimePicker() {
     setCancelledDraft(undefined);
     inputs.forEach((input, index) => { input.value = draft.values[index]; });
     workPlace.value = draft.workPlace;
-    selected = draft.selected;
+    selectedActivityPreset = draft.selectedActivityPreset;
     ({ estimatedEnd, endEdited } = draft);
     composer.open = true;
     details.open = draft.detailsOpen;
@@ -3270,8 +3429,13 @@ function activityFromRow(row) {
     place: action === "仕事" ? row.querySelector(".work-place").value : row.querySelector(".place").value.trim(),
     action
   };
+  const saved = savedActivities.get(row);
+  if (saved?.action === action && saved.timeMode) {
+    activity.timeMode = saved.timeMode;
+    activity.end = "";
+    if (saved.timeMode === "none") activity.start = "";
+  }
   if (action === "服薬") {
-    const saved = savedActivities.get(row);
     // Keep any older two-time record intact until its medication time is edited.
     if (saved?.action === action && activity.start === (saved.start || saved.end)) {
       activity.start = saved.start;
@@ -3608,8 +3772,9 @@ function renderActivitySummary(row) {
   clear.textContent = clearTimeLabel(rest);
   row.querySelector(".activity-summary").toggleAttribute("data-awaiting-return", outing && Boolean(start) && !end);
   const medication = action === "服薬";
-  row.querySelector(".time-row").toggleAttribute("data-single-time", medication);
-  row.querySelector(".start-time-label").textContent = medication ? "服薬時刻" : outing ? "出発" : "開始";
+  row.querySelector(".time-row").hidden = activity.timeMode === "none";
+  row.querySelector(".time-row").toggleAttribute("data-single-time", medication || activity.timeMode === "point");
+  row.querySelector(".start-time-label").textContent = medication ? "服薬時刻" : activity.timeMode === "point" ? "時刻" : outing ? "出発" : "開始";
   row.querySelector(".end-time-label").textContent = outing ? (overnight ? "帰宅（翌日）" : "帰宅")
     : overnight ? "終了（翌日）" : "終了";
   row.querySelector(".save-activity-edit").disabled = sameActivity(activity, savedActivities.get(row));
@@ -3917,7 +4082,7 @@ function sameActivitySlot(left, right) {
 }
 
 function sameActivity(left, right) {
-  return sameActivitySlot(left, right) && left.breakMinutes === right.breakMinutes;
+  return sameActivitySlot(left, right) && left.breakMinutes === right.breakMinutes && left.timeMode === right.timeMode;
 }
 
 function activityChanges(before, after) {
