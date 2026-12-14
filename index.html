@@ -2,11 +2,12 @@
 <html lang="ja">
 <head>
   <meta charset="utf-8">
+  <link rel="manifest" href="manifest.webmanifest">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f7f6ef">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DWzrTAh5DKyndPbMqAesByhsJKBwk/hJGM/gCR3TJ60='; style-src 'sha256-v0HkI0GACHB1b4vMrv3zHQo9FQ291Tu98WiHlGZmzJA='; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-i7cPT+2oAqqDi8X1HiNconQSixPjk8OrgbTNKsD89aA='; style-src 'sha256-6VwpOY8aMw2rN+VP+On4DwvFcLN7QcfxbkuEiK44Kl4='; connect-src https://api.github.com; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>日々の足あと</title>
   <style>
 :root {
@@ -211,6 +212,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .sidebar { display: grid; gap: 15px; min-width: 0; }
 .reader-layout { grid-template-columns: minmax(0, 1.5fr) minmax(0, .9fr); }
+.reminder-time-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+.reminder-time-grid .field {min-width:0;}
+.reminder-time-grid input {min-width:0;width:100%;box-sizing:border-box;}
+@media(max-width:420px){.reminder-time-grid{grid-template-columns:1fr;}}
 .share-layout { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
 .editor-top { margin-bottom: 21px; align-items: end; }
 .date-field { flex: 0 1 157px; }
@@ -1289,6 +1294,47 @@ body[data-mode="reader"] .journal-status { flex-wrap: wrap; justify-content: fle
           </div>
           <p class="message" id="copy-message" role="status"></p>
         </section>
+        <section class="panel" id="reminder-panel" aria-labelledby="reminder-title" hidden>
+          <p class="overline">自分専用</p>
+          <h2 id="reminder-title">入力忘れの通知</h2>
+          <p class="muted section-intro">記録の更新がないときだけ、この端末に通知します。</p>
+          <p class="message" id="reminder-availability" role="status"></p>
+          <details class="setup-guide" id="reminder-settings">
+            <summary>通知設定</summary>
+            <div class="reminder-time-grid">
+              <label class="field">通知しない時間・開始
+                <input type="time" id="reminder-quiet-start" value="23:00" required>
+              </label>
+              <label class="field">通知しない時間・終了
+                <input type="time" id="reminder-quiet-end" value="08:00" required>
+              </label>
+            </div>
+            <label class="field">入力がない時間
+              <select id="reminder-hours">
+                <option value="6">6時間</option>
+                <option value="8" selected>8時間</option>
+                <option value="10">10時間</option>
+                <option value="12">12時間</option>
+              </select>
+            </label>
+            <p class="muted">通知しない時間は経過時間にも含みません。GitHubへの同期を基準に約30分ごとに確認します。</p>
+            <button type="button" class="button primary full" id="reminder-prepare">通知設定を作成</button>
+            <p class="message" id="reminder-message" role="status"></p>
+            <div id="reminder-export" hidden>
+              <p class="muted">設定をコピーし、GitHub ActionsのSecretに登録してください。再設定時は同じSecretを更新します。</p>
+              <p><strong>Secret名：HIBI_PUSH_CONFIG</strong></p>
+              <button type="button" class="button secondary full" id="reminder-copy">通知設定をコピー</button>
+              <textarea id="reminder-copy-fallback" readonly hidden aria-label="通知設定のコピー用" rows="3"></textarea>
+              <div class="setup-links">
+                <a href="https://github.com/tomot084/hibi-no-hitokoto/settings/secrets/actions" target="_blank" rel="noopener noreferrer">GitHubのSecret設定 ↗</a>
+                <a href="https://github.com/tomot084/hibi-no-hitokoto/actions/workflows/record-reminder.yml" target="_blank" rel="noopener noreferrer">通知の送信テスト ↗</a>
+              </div>
+              <p class="muted">設定値は他人に送らないでください。停止時はGitHubのSecretも削除してください。</p>
+              <button type="button" class="text-button danger" id="reminder-disable">この端末の通知を解除</button>
+            </div>
+          </details>
+        </section>
+
       </div>
     </div>
 
@@ -2106,6 +2152,7 @@ function syncPill(text, tone = "") {
 
 function setPanel(panel, focus = false) {
   displayedPanel = panel;
+  if(panel!=="share"){ $("reminder-copy-fallback").value=""; $("reminder-copy-fallback").hidden=true; }
   $("editor-view").hidden = isReader || panel !== "main";
   $("reader-view").hidden = !isReader || panel !== "main";
   $("month-view").hidden = panel !== "month";
@@ -3973,6 +4020,140 @@ function readerUrl(repo, code) {
   return url.href;
 }
 
+const REMINDER_REPO = "tomot084/hibi-no-hitokoto";
+let reminderWorker;
+let shownReminderConfig;
+let reminderBusy = false;
+function reminderSupported() {
+  return location.protocol === "https:" && "serviceWorker" in navigator
+    && "PushManager" in window && "Notification" in window;
+}
+function renderReminder() {
+  const connected = ownerState?.cloud?.repo === REMINDER_REPO;
+  $("reminder-panel").hidden = isReader || !connected;
+  if (!connected) {
+    $("reminder-copy-fallback").value="";
+    $("reminder-copy-fallback").hidden=true;
+    return;
+  }
+  const supported = reminderSupported();
+  const config = ownerState?.reminderConfig;
+  if (shownReminderConfig !== config) {
+    shownReminderConfig = config;
+    $("reminder-quiet-start").value = config?.quietStart || "23:00";
+    $("reminder-quiet-end").value = config?.quietEnd || "08:00";
+    $("reminder-hours").value = String(config?.hours || 8);
+  }
+  $("reminder-availability").textContent = supported
+    ? (config ? "端末の設定を作成済み。GitHub側の登録状況は別途確認してください。" : "")
+    : "iPhoneではホーム画面に追加したアプリを開いて設定してください。";
+  $("reminder-prepare").disabled = !supported || reminderBusy || Boolean(working);
+  $("reminder-prepare").textContent = config ? "通知設定を更新" : "通知設定を作成";
+  $("reminder-export").hidden = !config;
+  $("reminder-copy").disabled = reminderBusy || Boolean(working);
+  $("reminder-disable").disabled = !supported || reminderBusy || Boolean(working);
+}
+function prepareReminderWorker() {
+  if (!reminderSupported()) return Promise.reject(Error("unsupported"));
+  if (!reminderWorker) {
+    reminderWorker = (async () => {
+      await navigator.serviceWorker.register("./reminder-sw.js", {scope:"./"});
+      return await Promise.race([navigator.serviceWorker.ready,
+        new Promise((_,reject)=>setTimeout(()=>reject(Error("worker timeout")),15000))]);
+    })().catch(error => {reminderWorker=undefined;throw error;});
+  }
+  return reminderWorker;
+}
+function readReminderTimes() {
+  const quietStart=$("reminder-quiet-start").value, quietEnd=$("reminder-quiet-end").value;
+  const hours=Number($("reminder-hours").value);
+  if (!validTime(quietStart)||!quietStart||!validTime(quietEnd)||!quietEnd||quietStart===quietEnd||![6,8,10,12].includes(hours)) return null;
+  return {quietStart,quietEnd,hours};
+}
+async function configureReminder() {
+  if (!ownerKey||isReader||ownerState?.cloud?.repo!==REMINDER_REPO||working||reminderBusy||!reminderSupported()) return;
+  const times=readReminderTimes();
+  if(!times){status("reminder-message","通知しない時間と経過時間を確認してください。",true);return;}
+  reminderBusy=true;
+  renderReminder();
+  try {
+    // Permission is requested directly in the click handler before asynchronous work.
+    const permission=await Notification.requestPermission();
+    if(permission!=="granted"){status("reminder-message","通知が許可されていません。端末の通知設定を確認してください。",true);return;}
+    const reg=await prepareReminderWorker();
+    if(!ownerKey||working)throw Error("busy");
+    const saved=ownerState.reminderConfig;
+    const current=await reg.pushManager.getSubscription();
+    let config;
+    if(saved&&current&&saved.subscription?.endpoint===current.endpoint
+        && current.options.applicationServerKey
+        && encodeBytes(new Uint8Array(current.options.applicationServerKey))===saved.publicKey){
+      config={...saved,...times};
+    }else{
+      if(current && !window.confirm("以前の通知登録を置き換えます。GitHubのSecretも更新してください。"))return;
+      // Generate the notification signing key on this device, not in the public source code.
+      const pair=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+      const publicRaw=new Uint8Array(await crypto.subtle.exportKey("raw",pair.publicKey));
+      const privateJwk=await crypto.subtle.exportKey("jwk",pair.privateKey);
+      if(current)await current.unsubscribe();
+      const subscription=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:publicRaw});
+      config={version:1,publicKey:encodeBytes(publicRaw),privateKey:privateJwk.d,subscription:subscription.toJSON(),...times};
+    }
+    if(!ownerKey||working)throw Error("busy");
+    const done=await runOwnerOperation("reminder",async()=>await commitOwnerState({...ownerState,reminderConfig:config}));
+    if(done)status("reminder-message","通知設定を作成しました。コピーしてGitHubのSecretに登録してください。");
+  }catch{status("reminder-message","通知設定を作成できませんでした。ホーム画面のアプリで通知を許可し、もう一度お試しください。",true);}
+  finally{reminderBusy=false;renderReminder();}
+}
+async function copyReminder() {
+  if(!ownerKey||isReader||!ownerState?.reminderConfig)return;
+  const value=JSON.stringify(ownerState.reminderConfig);
+  try{
+    await navigator.clipboard.writeText(value);
+    $("reminder-copy-fallback").value="";
+    $("reminder-copy-fallback").hidden=true;
+    status("reminder-message","コピーしました。GitHubのSecretに貼り付けてください。");
+  }catch{
+    const output=$("reminder-copy-fallback");
+    output.value=value;output.hidden=false;output.focus();output.select();
+    status("reminder-message","設定値を選択しました。端末のコピー操作を使ってください。");
+  }
+}
+async function disableReminder() {
+  if(!ownerKey||isReader||working||reminderBusy||!ownerState?.reminderConfig)return;
+  if(!window.confirm("この端末の通知を解除しますか？ GitHubのSecretも削除してください。"))return;
+  reminderBusy=true;renderReminder();
+  try{
+    const reg=await prepareReminderWorker();
+    const subscription=await reg.pushManager.getSubscription();
+    if(subscription)await subscription.unsubscribe();
+    const done=await runOwnerOperation("reminder",async()=>{
+      const next={...ownerState};delete next.reminderConfig;await commitOwnerState(next);
+    });
+    if(done)status("reminder-message","端末の通知を解除しました。GitHubのHIBI_PUSH_CONFIGも削除してください。");
+  }catch{status("reminder-message","通知の解除に失敗しました。端末の通知設定からも停止できます。",true);}
+  finally{reminderBusy=false;renderReminder();}
+}
+function resetReminder() {
+  shownReminderConfig=undefined;
+  $("reminder-quiet-start").value="23:00";
+  $("reminder-quiet-end").value="08:00";
+  $("reminder-hours").value="8";
+  $("reminder-copy-fallback").value="";
+  $("reminder-copy-fallback").hidden=true;
+  $("reminder-settings").open=false;
+  status("reminder-message");
+}
+function bindReminder(){
+  $("reminder-settings").addEventListener("toggle",()=>{
+    if($("reminder-settings").open&&ownerKey&&reminderSupported())void prepareReminderWorker().catch(()=>{});
+    else{$("reminder-copy-fallback").value="";$("reminder-copy-fallback").hidden=true;}
+  });
+  $("reminder-prepare").addEventListener("click",configureReminder);
+  $("reminder-copy").addEventListener("click",copyReminder);
+  $("reminder-disable").addEventListener("click",disableReminder);
+}
+
 function renderOwnerConnection() {
   const cloud = ownerState?.cloud;
   const pending = ownerState && hasPending(ownerState);
@@ -4002,6 +4183,7 @@ function renderOwnerConnection() {
   for (const id of ["sync-now", "update-token", "disconnect", "lock"]) $(id).disabled = Boolean(working) || activitySavePending;
   $("set-past-work-home").disabled = Boolean(working) || activitySavePending;
   renderPrivateMemo();
+  renderReminder();
   refreshEditorControls();
   if (["sync", "connect", "token"].includes(working)) syncPill("同期中", "wait");
   else if (syncIssue) syncPill("同期を確認", "error");
@@ -4844,7 +5026,7 @@ async function copyPrivateMemoCode() {
 }
 
 function lockOwner() {
-  if (working || activitySavePending || privateMemoBusy
+  if (working || activitySavePending || privateMemoBusy || reminderBusy
     || ((editorDirty() || activityDraftDirty() || privateMemoDirty()) && !window.confirm("保存前の入力があります。日記を閉じますか？"))) return;
   $("private-memo").open = false;
   resetPrivateMemo();
@@ -4874,6 +5056,7 @@ function lockOwner() {
   $("connect-form").reset();
   $("update-token-form").reset();
   resetShareSecrets();
+  resetReminder();
   renderOwnerConnection();
   status("top-message");
   status("save-message");
@@ -4889,6 +5072,7 @@ async function initOwner() {
     const settings = await readItem(ownerDatabase, SETTINGS_ID);
     populateMoodOptions();
     bindTimePicker();
+    bindReminder();
     $("outing-return-form").addEventListener("submit", saveOutingReturn);
     $("outing-return-time").addEventListener("input", refreshOutingReturn);
     $("outing-return-time").addEventListener("change", refreshOutingReturn);
