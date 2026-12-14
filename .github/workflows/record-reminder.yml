@@ -1,0 +1,57 @@
+name: 日々の足あと・入力リマインダー
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: '通知テスト（時間条件を無視して1回送る）'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: hibi-record-reminder
+  cancel-in-progress: false
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            record-reminder.cjs
+          sparse-checkout-cone-mode: false
+      - id: check
+        name: Check journal inactivity
+        run: node record-reminder.cjs check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HIBI_PUSH_CONFIG: ${{ secrets.HIBI_PUSH_CONFIG }}
+          REMINDER_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test == true }}
+      - id: dedup
+        if: steps.check.outputs.eligible == 'true' && steps.check.outputs.cache_key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .hibi-reminder-sent
+          key: ${{ steps.check.outputs.cache_key }}
+      - name: Install Web Push library
+        if: steps.check.outputs.eligible == 'true' && steps.dedup.outputs.cache-hit != 'true'
+        run: npm install --prefix "$RUNNER_TEMP/hibi-push" --no-save --ignore-scripts --no-audit --no-fund web-push@3.6.7
+      - id: send
+        if: steps.check.outputs.eligible == 'true' && steps.dedup.outputs.cache-hit != 'true'
+        name: Send private reminder
+        run: node record-reminder.cjs send
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HIBI_PUSH_CONFIG: ${{ secrets.HIBI_PUSH_CONFIG }}
+          REMINDER_TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test == true }}
+          EXPECTED_KEY: ${{ steps.check.outputs.cache_key }}
+          PUSH_DEPS: ${{ runner.temp }}/hibi-push
+      - if: steps.send.outputs.sent == 'true' && steps.check.outputs.cache_key != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .hibi-reminder-sent
+          key: ${{ steps.check.outputs.cache_key }}
