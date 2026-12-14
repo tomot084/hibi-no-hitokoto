@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#f7f6ef">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-i7cPT+2oAqqDi8X1HiNconQSixPjk8OrgbTNKsD89aA='; style-src 'sha256-6VwpOY8aMw2rN+VP+On4DwvFcLN7QcfxbkuEiK44Kl4='; connect-src https://api.github.com; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zlzejcXRYxQFiLbctCahH/nEKWvaSwmv8dq58ILrSIY='; style-src 'sha256-AaymBf1Lv1fHMFay/rAanp0qWDeP2iMOT/4FS8HgDRo='; connect-src https://api.github.com; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>日々の足あと</title>
   <style>
 :root {
@@ -212,6 +212,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .sidebar { display: grid; gap: 15px; min-width: 0; }
 .reader-layout { grid-template-columns: minmax(0, 1.5fr) minmax(0, .9fr); }
+.reminder-external-links {display:grid;gap:8px;margin:12px 0;}
+.reminder-external-row {display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
+.reminder-external-row > a {flex:1;min-width:0;text-align:center;}
+.reminder-external-row > button {flex:none;}
+@media(max-width:360px){.reminder-external-row > a{flex-basis:100%;}}
 .reminder-time-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
 .reminder-time-grid .field {min-width:0;}
 .reminder-time-grid input {min-width:0;width:100%;box-sizing:border-box;}
@@ -1325,9 +1330,17 @@ body[data-mode="reader"] .journal-status { flex-wrap: wrap; justify-content: fle
               <p><strong>Secret名：HIBI_PUSH_CONFIG</strong></p>
               <button type="button" class="button secondary full" id="reminder-copy">通知設定をコピー</button>
               <textarea id="reminder-copy-fallback" readonly hidden aria-label="通知設定のコピー用" rows="3"></textarea>
-              <div class="setup-links">
-                <a href="https://github.com/tomot084/hibi-no-hitokoto/settings/secrets/actions" target="_blank" rel="noopener noreferrer">GitHubのSecret設定 ↗</a>
-                <a href="https://github.com/tomot084/hibi-no-hitokoto/actions/workflows/record-reminder.yml" target="_blank" rel="noopener noreferrer">通知の送信テスト ↗</a>
+              <div class="reminder-external-links">
+                <div class="reminder-external-row">
+                  <a class="button secondary" id="reminder-secret-link" href="https://github.com/tomot084/hibi-no-hitokoto/settings/secrets/actions" target="_blank" rel="noopener noreferrer">GitHubのSecret設定 ↗</a>
+                  <button type="button" class="text-button" id="reminder-secret-link-copy" aria-label="GitHubのSecret設定のURLをコピー">URLをコピー</button>
+                </div>
+                <div class="reminder-external-row">
+                  <a class="button secondary" id="reminder-test-link" href="https://github.com/tomot084/hibi-no-hitokoto/actions/workflows/record-reminder.yml" target="_blank" rel="noopener noreferrer">通知の送信テスト ↗</a>
+                  <button type="button" class="text-button" id="reminder-test-link-copy" aria-label="通知の送信テストのURLをコピー">URLをコピー</button>
+                </div>
+                <input type="url" id="reminder-link-copy-fallback" aria-label="コピー用URL" readonly hidden>
+                <p class="muted" id="reminder-browser-hint" hidden>Chromeが開かない場合はURLをコピーして、ChromeまたはSafariのアドレス欄に貼り付けてください。</p>
               </div>
               <p class="muted">設定値は他人に送らないでください。停止時はGitHubのSecretも削除してください。</p>
               <button type="button" class="text-button danger" id="reminder-disable">この端末の通知を解除</button>
@@ -4144,7 +4157,39 @@ function resetReminder() {
   $("reminder-settings").open=false;
   status("reminder-message");
 }
+function reminderExternalLinks() {
+  // Home Screen apps on iOS normally open external HTTPS links in an embedded
+  // Safari view; its login state can differ from the installed Chrome browser.
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = navigator.standalone === true
+    || window.matchMedia?.("(display-mode: standalone)").matches === true;
+  const openChrome = ios && standalone;
+  $("reminder-browser-hint").hidden = !openChrome;
+  for (const id of ["reminder-secret-link","reminder-test-link"]) {
+    const link = $(id);
+    const url = link.getAttribute("href");
+    if (openChrome) {
+      // Only these fixed, public GitHub URLs are sent to Chrome, never keys.
+      link.href = url.replace(/^https:/,"googlechromes:");
+      link.target = "_self";
+      link.textContent = id === "reminder-secret-link" ? "Secret設定をChromeで開く ↗" : "送信テストをChromeで開く ↗";
+    }
+    $(id+"-copy").addEventListener("click", async () => {
+      const field = $("reminder-link-copy-fallback");
+      try {
+        await navigator.clipboard.writeText(url);
+        field.value="";field.hidden=true;
+        status("reminder-message","URLをコピーしました。ブラウザーのアドレス欄に貼り付けてください。");
+      } catch {
+        field.value=url;field.hidden=false;field.focus();field.select();
+        status("reminder-message","URLを選択しました。コピーしてブラウザーで開いてください。");
+      }
+    });
+  }
+}
 function bindReminder(){
+  reminderExternalLinks();
   $("reminder-settings").addEventListener("toggle",()=>{
     if($("reminder-settings").open&&ownerKey&&reminderSupported())void prepareReminderWorker().catch(()=>{});
     else{$("reminder-copy-fallback").value="";$("reminder-copy-fallback").hidden=true;}
