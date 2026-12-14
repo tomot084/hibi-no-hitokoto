@@ -29,18 +29,40 @@ function awakeMinutes(from, to, start, end) {
   const daily=1440-quiet.reduce((n,[s,e])=>n+e-s,0);
   return count(first,a,b)+count(last,a,b)+Math.max(0,last-first-1)*daily;
 }
+// Report only whitelisted diagnostic codes; never include secret contents.
+class ReminderError extends Error {
+  constructor(code) { super(code); this.code=code; }
+}
+function check(condition, code) {
+  if (!condition) throw new ReminderError(code);
+}
+function normalizedKey(value, size, code) {
+  check(typeof value==="string" && /^[A-Za-z0-9+/_-]+={0,2}$/.test(value),code);
+  const bytes=Buffer.from(value,"base64url");
+  check(bytes.length===size,code);
+  if(size===65)check(bytes[0]===4,code);
+  return bytes.toString("base64url");
+}
 function parseConfig(raw) {
-  if (!raw) return null;
-  const c=JSON.parse(raw), start=minute(c.quietStart), end=minute(c.quietEnd);
-  if(c.version!==1 || start===end || !Number.isInteger(c.hours) || c.hours<1 || c.hours>24 ||
-     !/^[\w-]{87}$/.test(c.publicKey) || !/^[\w-]{43}$/.test(c.privateKey)) throw Error("Invalid reminder settings");
-  const endpoint=new URL(c.subscription?.endpoint);
-  if(endpoint.protocol!=="https:" || endpoint.username || endpoint.password || endpoint.port ||
-      !["web.push.apple.com","fcm.googleapis.com","updates.push.services.mozilla.com"].includes(endpoint.hostname)
-        && !endpoint.hostname.endsWith(".push.apple.com")) throw Error("Unsupported push endpoint");
-  const keys=c.subscription.keys;
-  if(!/^[\w-]{87}$/.test(keys?.p256dh) || !/^[\w-]{22}$/.test(keys?.auth)) throw Error("Invalid subscription");
-  return {...c,start,end};
+  if (!raw || !raw.trim()) return null;
+  let c;
+  try { c=JSON.parse(raw.trim()); } catch { throw new ReminderError("CONFIG_NOT_JSON"); }
+  check(c && typeof c==="object" && c.version===1,"CONFIG_VERSION");
+  let start,end;
+  try { start=minute(c.quietStart);end=minute(c.quietEnd); }
+  catch { throw new ReminderError("CONFIG_QUIET_TIME"); }
+  check(start!==end && Number.isInteger(c.hours) && c.hours>=1 && c.hours<=24,"CONFIG_HOURS");
+  const publicKey=normalizedKey(c.publicKey,65,"CONFIG_PUBLIC_KEY");
+  const privateKey=normalizedKey(c.privateKey,32,"CONFIG_PRIVATE_KEY");
+  let endpoint;
+  try { endpoint=new URL(c.subscription?.endpoint); }
+  catch { throw new ReminderError("CONFIG_ENDPOINT"); }
+  check(endpoint.protocol==="https:" && !endpoint.username && !endpoint.password && !endpoint.port
+    && (["web.push.apple.com","fcm.googleapis.com","updates.push.services.mozilla.com"].includes(endpoint.hostname)
+        || endpoint.hostname.endsWith(".push.apple.com")),"CONFIG_ENDPOINT_HOST");
+  const p256dh=normalizedKey(c.subscription.keys?.p256dh,65,"CONFIG_SUBSCRIPTION_KEY");
+  const auth=normalizedKey(c.subscription.keys?.auth,16,"CONFIG_SUBSCRIPTION_AUTH");
+  return {...c,publicKey,privateKey,subscription:{endpoint:endpoint.href,keys:{p256dh,auth}},start,end};
 }
 async function latestRecord(fetcher=fetch) {
   const repo=process.env.GITHUB_REPOSITORY;
@@ -66,7 +88,10 @@ function output(key,value) {
 }
 async function main(){
   const config=parseConfig(process.env.HIBI_PUSH_CONFIG);
-  if(!config){console.log("Reminder is not configured.");return;}
+  if(!config){
+    if(process.env.REMINDER_TEST==="true")throw new ReminderError("CONFIG_MISSING");
+    console.log("Reminder is not configured.");return;
+  }
   const test=process.env.REMINDER_TEST==="true";
   const record=test?null:await latestRecord();
   const key=test?"":record?cacheKey(config,record):"";
@@ -81,13 +106,20 @@ async function main(){
   if(!test&&(!due(config,record)||key!==process.env.EXPECTED_KEY))return;
   const webpush=require(path.join(process.env.PUSH_DEPS,"node_modules","web-push"));
   // Keep the endpoint, keys and errors containing them out of job logs.
-  await webpush.sendNotification(config.subscription,JSON.stringify({type:"record-reminder"}),{
+  try { await webpush.sendNotification(config.subscription,JSON.stringify({type:"record-reminder"}),{
     vapidDetails:{subject:"https://tomot084.github.io/hibi-no-hitokoto/",publicKey:config.publicKey,privateKey:config.privateKey},
     TTL:300, urgency:"normal", timeout:15000
-  });
+  }); } catch(error) {
+    const code=Number(error?.statusCode);
+    if([400,401,403,404,410,413,429,500,502,503].includes(code))throw new ReminderError("PUSH_HTTP_"+code);
+    throw new ReminderError("PUSH_SEND_FAILED");
+  }
   output("sent","true");
   if(!test)fs.writeFileSync(".hibi-reminder-sent","sent\n");
   console.log("Reminder notification sent.");
 }
-if(require.main===module) main().catch(()=>{console.error("Reminder failed. Check the private configuration and notification permission.");process.exitCode=1;});
+if(require.main===module) main().catch(error=>{
+  console.error("Reminder failed: "+(error instanceof ReminderError?error.code:"INTERNAL")+" (no private data logged).");
+  process.exitCode=1;
+});
 module.exports={minute,isQuiet,awakeMinutes,parseConfig,due,cacheKey,latestRecord};
