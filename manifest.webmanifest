@@ -1,0 +1,12 @@
+{
+  "id": "./",
+  "name": "日々の足あと",
+  "short_name": "日々の足あと",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f6ef",
+  "theme_color": "#f7f6ef",
+  "icons": [{"src":"reminder-icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]
+}
