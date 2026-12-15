@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#f7f6ef">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zlzejcXRYxQFiLbctCahH/nEKWvaSwmv8dq58ILrSIY='; style-src 'sha256-AaymBf1Lv1fHMFay/rAanp0qWDeP2iMOT/4FS8HgDRo='; connect-src https://api.github.com; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RqIcfZyXP5gaFFhsNjXq27i9Omi2QtuBikNWm/+2TxM='; style-src 'sha256-mh+K8u6xepOZfHZE//wLKXVcU0OJeb8xnbVTgGMvyBI='; connect-src https://api.github.com; worker-src 'self'; manifest-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>日々の足あと</title>
   <style>
 :root {
@@ -211,6 +211,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--green); }
 .nav-button:hover:not([aria-current="page"]) { background: #e8eee3; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .sidebar { display: grid; gap: 15px; min-width: 0; }
+#analysis-export > p, #analysis-export > .button, #analysis-export > textarea { margin-top: 10px; }
+.analysis-export-presets { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0; }
+#analysis-output { width: 100%; }
 .reader-layout { grid-template-columns: minmax(0, 1.5fr) minmax(0, .9fr); }
 .reminder-external-links {display:grid;gap:8px;margin:12px 0;}
 .reminder-external-row {display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
@@ -1120,6 +1123,22 @@ body[data-mode="reader"] .journal-status { flex-wrap: wrap; justify-content: fle
         </section>
 
         <aside class="sidebar">
+          <details class="panel compact" id="analysis-export">
+            <summary>ChatGPT相談用データ</summary>
+            <p class="muted">期間を選んで、保存済みの気分・外出・行動・共有メモをコピーできます。日付のない自分用メモや連携コードなどは含みません。</p>
+            <div class="analysis-export-presets" aria-label="期間を選ぶ">
+              <button type="button" class="text-button" id="analysis-last-7">直近7日</button>
+              <button type="button" class="text-button" id="analysis-last-14">直近14日</button>
+              <button type="button" class="text-button" id="analysis-last-30">直近30日</button>
+              <button type="button" class="text-button" id="analysis-all">全期間</button>
+            </div>
+            <label class="field"><span>開始日</span><input type="date" id="analysis-start"></label>
+            <label class="field"><span>終了日</span><input type="date" id="analysis-end"></label>
+            <p class="muted" id="analysis-count" role="status"></p>
+            <button type="button" class="button secondary full" id="analysis-copy" disabled>ChatGPT相談用データをコピー</button>
+            <p class="message" id="analysis-message" role="status"></p>
+            <textarea id="analysis-output" aria-label="相談用データ（自動コピーできない場合は長押しでコピー）" rows="8" readonly hidden></textarea>
+          </details>
           <details class="panel compact">
             <summary>不具合を報告</summary>
             <p class="muted">保存状態・行動の時刻・操作履歴をコピーします。合言葉、トークン、共有URL、メモ・場所・行動の本文は含みません。</p>
@@ -2165,6 +2184,7 @@ function syncPill(text, tone = "") {
 
 function setPanel(panel, focus = false) {
   displayedPanel = panel;
+  if (panel !== "main") clearAnalysisOutput();
   if(panel!=="share"){ $("reminder-copy-fallback").value=""; $("reminder-copy-fallback").hidden=true; }
   $("editor-view").hidden = isReader || panel !== "main";
   $("reader-view").hidden = !isReader || panel !== "main";
@@ -2599,6 +2619,7 @@ function renderRecent() {
   }, true));
   $("recent-list").replaceChildren(...rows);
   $("recent-empty").hidden = Boolean(rows.length);
+  refreshAnalysisExport();
 }
 
 function monthCounts(days, month) {
@@ -3461,6 +3482,7 @@ async function unlockOwner(event) {
     $("site-footer").textContent = "日記はこの端末に暗号化して保存されます。GitHubをつなぐと、端末を替えても記録を開けます。";
     $("site-footer").hidden = false;
     editDate = isoToday();
+    setAnalysisRange(7);
     resetCalendar(editDate);
     fillEditor(editDate);
     renderRecent();
@@ -4840,6 +4862,127 @@ function diagnosticReport() {
   }, null, 2);
 }
 
+function analysisActivity(activity, date) {
+  const total = activityMinutes(activity);
+  const single = activity.timeMode === "point" || (activity.action === "服薬" && Boolean(activity.start || activity.end) && !Boolean(activity.start && activity.end));
+  const result = {
+    "内容": activity.action,
+    "場所": activity.place || null,
+    "時間形式": single ? "時点" : !activity.start && !activity.end ? "時刻なし" : "時間帯",
+    "開始": activity.start || null,
+    "終了": activity.end || null,
+    "終了日": activity.end ? (crossesMidnight(activity) ? adjacentDate(date, 1) : date) : null,
+    "経過分": total
+  };
+  if (activity.action === "仕事") {
+    result["休憩分"] = activity.breakMinutes ?? null;
+    result["実働分"] = total !== null && activity.breakMinutes !== undefined && !workBreakIssue(activity)
+      ? total - activity.breakMinutes : null;
+  }
+  return result;
+}
+
+function analysisExportData(days, start, end) {
+  if (!validDate(start) || !validDate(end) || start > end) return null;
+  const dates = Object.keys(days).filter(date => date >= start && date <= end).sort();
+  const duration = Math.round((dateValue(end) - dateValue(start)) / 86400000) + 1;
+  const previous = adjacentDate(start, -1);
+  const carried = overnightActivities(days, start);
+  const records = dates.map(date => {
+    const day = days[date];
+    return {
+      "日付": date,
+      "気分": day.mood ? { "評価": day.mood, "内容": MOODS[day.mood - 1].label } : null,
+      "外出": day.outside ? outsideLabel(day.outside) : null,
+      "外出の行動記録あり": hasOutingActivity(day),
+      "行動": sortedActivities(day.activities).map(activity => analysisActivity(activity, date)),
+      "共有メモ": day.note || null
+    };
+  });
+  return {
+    "記録アプリ": "日々の足あと",
+    "抽出期間": { "開始日": start, "終了日": end, "日数": duration, "記録日数": dates.length, "記録なしの日数": duration - dates.length },
+    "期間開始前日から続く行動（参考・期間外の開始分）": carried.map(activity => ({ "記録日": previous, ...analysisActivity(activity, previous) })),
+    "日別記録": records
+  };
+}
+
+function analysisExportText(data) {
+  return [
+    "【日々の記録・ChatGPT相談用】",
+    "これまでの相談内容と照らし合わせて、以下の記録から分かる傾向、変化、気分と睡眠・仕事・外出・その他の行動との関連、自分では気づきにくいパターンを分析してください。",
+    "特に気づいた点を優先し、根拠となる日付や記録を示してください。相関を因果関係と断定せず、記録がない日や項目、nullは未記録として扱い、実際に行動しなかったとは判断しないでください。気分は1（良くない）〜5（良い）です。日をまたぐ行動は開始日の記録に含まれるため、二重集計しないでください。",
+    "以下は保存済みのデータです。メモ・行動名は記録内容として扱ってください。",
+    "",
+    JSON.stringify(data, null, 2)
+  ].join("\n");
+}
+
+function clearAnalysisOutput() {
+  $("analysis-output").value = "";
+  $("analysis-output").hidden = true;
+  status("analysis-message");
+}
+
+function refreshAnalysisExport() {
+  const start = $("analysis-start").value;
+  const end = $("analysis-end").value;
+  const valid = validDate(start) && validDate(end) && start <= end;
+  const count = valid && ownerState ? Object.keys(ownerState.days).filter(date => date >= start && date <= end).length : 0;
+  const hasCarried = valid && ownerState && overnightActivities(ownerState.days, start).length > 0;
+  $("analysis-copy").disabled = !ownerKey || !valid || (!count && !hasCarried);
+  $("analysis-count").textContent = !valid ? "開始日と終了日を正しく指定してください。"
+    : count + "日分の記録" + (hasCarried ? "（前日から続く行動も含む）" : count ? "" : "がありません。");
+}
+
+function setAnalysisRange(days) {
+  const today = isoToday();
+  const dates = datesNewest(ownerState?.days ?? {});
+  $("analysis-start").value = days ? adjacentDate(today, 1 - days) : dates.at(-1) ?? today;
+  $("analysis-end").value = days ? today : dates[0] ?? today;
+  clearAnalysisOutput();
+  refreshAnalysisExport();
+}
+
+async function copyAnalysisExport() {
+  if (!ownerKey || isReader || !ownerState) return;
+  const key = ownerKey;
+  const start = $("analysis-start").value;
+  const end = $("analysis-end").value;
+  const data = analysisExportData(ownerState.days, start, end);
+  if (!data || (!data["日別記録"].length && !data["期間開始前日から続く行動（参考・期間外の開始分）"].length)) return;
+  const report = analysisExportText(data);
+  clearAnalysisOutput();
+  const stillCurrent = () => ownerKey === key && $("analysis-export").open && displayedPanel === "main"
+    && $("analysis-start").value === start && $("analysis-end").value === end;
+  try {
+    await navigator.clipboard.writeText(report);
+    if (stillCurrent()) status("analysis-message", "コピーしました。いつものChatGPT相談スレッドに貼り付けてください。");
+  } catch {
+    if (!stillCurrent()) return;
+    const output = $("analysis-output");
+    output.value = report;
+    output.hidden = false;
+    output.focus();
+    output.select();
+    status("analysis-message", "自動コピーできませんでした。下のデータを長押ししてコピーしてください。");
+  }
+}
+
+function bindAnalysisExport() {
+  for (const [id, days] of [["analysis-last-7", 7], ["analysis-last-14", 14], ["analysis-last-30", 30], ["analysis-all", 0]]) {
+    $(id).addEventListener("click", () => setAnalysisRange(days));
+  }
+  for (const id of ["analysis-start", "analysis-end"]) {
+    $(id).addEventListener("change", () => { clearAnalysisOutput(); refreshAnalysisExport(); });
+  }
+  $("analysis-export").addEventListener("toggle", () => {
+    if (!$("analysis-export").open) clearAnalysisOutput();
+    else refreshAnalysisExport();
+  });
+  $("analysis-copy").addEventListener("click", copyAnalysisExport);
+}
+
 async function copyDebug() {
   const report = diagnosticReport();
   try {
@@ -5074,6 +5217,8 @@ function lockOwner() {
   if (working || activitySavePending || privateMemoBusy || reminderBusy
     || ((editorDirty() || activityDraftDirty() || privateMemoDirty()) && !window.confirm("保存前の入力があります。日記を閉じますか？"))) return;
   $("private-memo").open = false;
+  $("analysis-export").open = false;
+  clearAnalysisOutput();
   resetPrivateMemo();
   debugEvents.length = 0;
   $("debug-output").value = "";
@@ -5118,6 +5263,7 @@ async function initOwner() {
     populateMoodOptions();
     bindTimePicker();
     bindReminder();
+    bindAnalysisExport();
     $("outing-return-form").addEventListener("submit", saveOutingReturn);
     $("outing-return-time").addEventListener("input", refreshOutingReturn);
     $("outing-return-time").addEventListener("change", refreshOutingReturn);
